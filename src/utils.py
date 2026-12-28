@@ -1,183 +1,188 @@
-from delays import GenericDelay
-from delays import DelayFactory
-from numpy.random import uniform
+"""Packet metrics, per-stream path definitions and the two-line input format."""
 
-class Analyzer():
+from dataclasses import dataclass
+
+import numpy as np
+
+if __package__:
+    from .delays import DelayFactory
+else:
+    from delays import DelayFactory
+
+
+@dataclass
+class Packet:
+    sequence: int
+    arrivalTimestamp: float
+    pathIndex: int
+
+
+class Analyzer:
     def __init__(self, packets):
-        self.packets = packets
-        self.sequence = self.__sort__()
-    def __sort__(self):
-        output = []
-        ts = []
-        for idx1 in range(0, len(self.packets)):
-            for idx2 in range(idx1, len(self.packets)):
-                if self.packets[idx1].arrivalTimestamp > self.packets[idx2].arrivalTimestamp:
-                    tmp = self.packets[idx1]
-                    self.packets[idx1] = self.packets[idx2]
-                    self.packets[idx2] = tmp
-        for idx in range(0, len(self.packets)):
-            output.append(self.packets[idx].sequence)
-            ts.append(self.packets[idx].arrivalTimestamp)
-        return output
-    
+        """Compatibility interface for Packet objects, including shuffled input."""
+        self.packets = sorted(packets, key=lambda p: (p.arrivalTimestamp, p.sequence))
+        self.sequence = np.array([p.sequence for p in self.packets], dtype=int)
+        if not len(self.sequence) or not np.array_equal(np.sort(self.sequence), np.arange(len(packets))):
+            raise ValueError("Expected a permutation of the packet indices 0 through N-1")
+        self.completion = self.packets[-1].arrivalTimestamp
+        self.arrivals = np.empty(len(self.sequence))
+        self.arrivals[self.sequence] = [p.arrivalTimestamp for p in self.packets]
+        self.counts = np.bincount([p.pathIndex for p in packets])
+
+    @classmethod
+    def from_arrivals(cls, arrivals, counts):
+        """Fast path for timestamps indexed by send order. Break ties by send order."""
+        obj = cls.__new__(cls)
+        obj.arrivals = arrivals
+        obj.sequence = np.argsort(arrivals, kind="stable")
+        obj.completion = arrivals[obj.sequence[-1]]
+        obj.counts = counts
+        return obj
+
     def computeReorderingDistance(self):
-        cumulative = 0
-        for i in range(0, len(self.sequence) - 2):
-            maxrm = 0
-            for j in range(i + 1, len(self.sequence)):
-                if self.sequence[i] > self.sequence[j]:
-                    rm = j - i
-                    if rm > maxrm:
-                        maxrm = rm
-            cumulative += maxrm
-        return cumulative / len(self.sequence)
+        # For sent packet s, the rightmost earlier packet arrived at the latest
+        # position among 0..s-1. Including s gives zero if none arrived later.
+        positions = np.empty_like(self.sequence)
+        positions[self.sequence] = np.arange(len(self.sequence))
+        return float(np.mean(np.maximum.accumulate(positions) - positions))
+
+    def displacementProbabilities(self):
+        """Equation 3. Index k + N - 1 represents signed displacement k."""
+        n = len(self.sequence)
+        displacement = np.arange(n) - self.sequence
+        return np.bincount(displacement + n - 1, minlength=2*n - 1) / n
+
+    def computeReorderEntropy(self):
+        f = self.displacementProbabilities()
+        f = f[f > 0]
+        return float(-np.sum(f * np.log(f)))
+
+    def reorderProbabilities(self):
+        """Equation 2. Index k-1 represents separation k, with N-k eligible pairs."""
+        x = self.sequence
+        return np.array([np.count_nonzero(x[:-k] > x[k:]) / (len(x) - k)
+                         for k in range(1, len(x))])
 
     def computeAverageThroughput(self):
-        minTimestamp = self.packets[0].arrivalTimestamp
-        maxTimestamp = self.packets[len(self.packets) - 1].arrivalTimestamp
-        return 1500.0*len(self.packets) / (maxTimestamp - minTimestamp);
-    
+        if self.completion <= 0:
+            raise ValueError("Throughput requires a positive stream duration")
+        return 1500.0 * len(self.sequence) / self.completion
+
     def computeAvgNumberOfPacketsPerPath(self):
-        packets_per_path = {}
-        for i in range(0, len(self.sequence)):
-            if self.packets[self.sequence[i]].pathIndex not in packets_per_path.keys():
-                packets_per_path[self.packets[self.sequence[i]].pathIndex] = 1
-            else:
-                packets_per_path[self.packets[self.sequence[i]].pathIndex] += 1
-        result = []
-        for p in packets_per_path.keys():
-            #print("Here... "+ str(p))
-            result.append(packets_per_path[p])
-        avg = 0;
-        count = 0.0;
-        for p in result:
-            avg += p
-            count += 1.0;
-        avg = avg / count
-        #count = 0;
-        std = 0.0
-        for p in result:
-            #print(p)
-            std += (p-avg)*(p-avg)
-            #print((p-avg)*(p-avg))
-        #print(str(avg) + " " + str(std/(count - 1)) + " " + str(count))
-        return std / (count - 1)
-        # 1000 9000
-        # 2000 8000
-        # 3000 7000
-    
+        return float(self.counts.mean())
+
     def computeStdNumberOfPacketsPerPath(self):
-        packets_per_path = {}
-        for i in range(0, len(self.sequence)):
-            if self.sequence[i].pathIndex not in packets_per_path.keys():
-                packets_per_path[self.packets[self.sequence[i]].pathIndex] = 1
-            else:
-                packets_per_path[self.packets[self.sequence[i]].pathIndex] += 1
-        result = []
-        for p in packets_per_path.keys():
-            result.append(packets_per_path[p])
-        var = 0;
-        count = 0.0;
-        for p in result:
-            var += (p-avg)*(p-avg)
-            count += 1.0;
-        return sqrt(var / (count - 1))
+        return float(self.counts.std())
 
     def getSequence(self):
-        return self.sequence
+        return self.sequence.tolist()
 
-class Path():
-    def __init__(self, index, distribution, args):
+
+class Path:
+    def __init__(self, index, distribution, args, rng=np.random):
         self.index = index
         self.distribution = distribution
-        self.delay = DelayFactory.get(distribution, args)
+        self.delay = DelayFactory.get(distribution, args, rng)
         self.lastTimestamp = 0
+
     def pathIndex(self):
-        return self.index;
+        return self.index
+
     def bandwidth(self):
-        return 1.0/self.delay.mean()
+        return 1.0 / self.delay.mean()
+
     def delayMean(self):
         return self.delay.mean()
-    def getDelay(self):
-        return self.delay.generate()
+
+    def getDelay(self, size=None, rng=np.random):
+        return self.delay.generate(size, rng)
+
     def getLastTimestamp(self):
         return self.lastTimestamp
+
     def setLastTimestamp(self, ts):
         self.lastTimestamp = ts
 
-class Packet():
-    def __init__(self, sequence, arrivalTimestamp, pathIndex):
-        self.sequence = sequence
-        self.arrivalTimestamp = arrivalTimestamp
-        self.pathIndex = pathIndex
-    
-class SimulationParams():
-    def __init__(self, numRounds = 1000, numPackets = 1000, numPaths = 2, scheduler = "wrr", distribution = "exponential", twoPaths = True, distributionParams = [0.3, 0.3]):
-        self.numRounds = numRounds
-        self.numPackets = numPackets
-        self.numPaths = numPaths
-        self.distribution = distribution
-        self.distributionParams = distributionParams
-        self.scheduler = scheduler
-        self.twoPaths = twoPaths
-        self.paths = [];
+
+@dataclass
+class SimulationParams:
+    numRounds: int = 1000
+    numPackets: int = 1000
+    numPaths: int = 2
+    scheduler: str = "wrr"
+    distribution: str = "exponential"
+    twoPaths: bool = False
+    distributionParams: tuple = (0.3, 0.3)
+    # For the paper's two mixed families or slow/fast classes, each entry
+    # contains a distribution name and its parameter ranges.
+    pathSpecs: tuple = ()
+    slowProbability: float | None = None
+
+    def __post_init__(self):
+        if min(self.numPaths, self.numRounds, self.numPackets) < 1:
+            raise ValueError("Paths, rounds and packet counts must be positive")
+        if self.scheduler not in ("bn", "wrr"):
+            raise ValueError(f"Unknown scheduler {self.scheduler!r}")
+        if self.slowProbability is not None:
+            if not 0 <= self.slowProbability <= 1 or len(self.pathSpecs) != 2:
+                raise ValueError("Specify slow and fast path types and a probability in [0, 1]")
+        elif self.pathSpecs and len(self.pathSpecs) != self.numPaths:
+            raise ValueError("Expected one specification for each path")
+        if not self.pathSpecs:
+            size = {"exponential": 2, "pareto": 4, "uniform": 4}.get(self.distribution)
+            if not size or len(self.distributionParams) != size * (2 if self.twoPaths else 1):
+                raise ValueError(f"Invalid {self.distribution!r} distribution parameters")
+
     def getNumPackets(self):
         return self.numPackets
+
     def getNumRounds(self):
         return self.numRounds
+
     def getNumPaths(self):
         return self.numPaths
+
     def getDistribution(self):
         return self.distributionParams
+
     def getSchedulerType(self):
         return self.scheduler
-    def getPaths(self):
-        if len(self.paths) > 0:
-            return self.paths
-        for i in range(0, self.numPaths):
-            if self.twoPaths:
-                if i % 2 == 0:
-                    self.paths.append(Path(i, self.distribution, self.distributionParams[:int(len(self.distributionParams)/2)]))
-                    print("Scheduler %s Distribution %s Params %s" % (self.scheduler, self.distribution, self.distributionParams[:int(len(self.distributionParams)/2)]))
-                else:
-                    self.paths.append(Path(i, self.distribution, self.distributionParams[int(len(self.distributionParams)/2):]))
-                    print("Scheduler %s Distribution %s Params %s" % (self.scheduler, self.distribution, self.distributionParams[int(len(self.distributionParams)/2):]))
+
+    def getPaths(self, rng=np.random):
+        """A new independent network for each round. No persistent path clocks."""
+        paths = []
+        for i in range(self.numPaths):
+            if self.slowProbability is not None:
+                family, args = self.pathSpecs[int(rng.random() >= self.slowProbability)]
+            elif self.pathSpecs:
+                family, args = self.pathSpecs[i]
             else:
-                self.paths.append(Path(i, self.distribution, self.distributionParams))
-        return self.paths
+                family, args = self.distribution, self.distributionParams
+                if self.twoPaths:
+                    half = len(args) // 2
+                    args = args[half:] if i % 2 else args[:half]
+            paths.append(Path(i, family, args, rng))
+        return paths
 
-class ParamsParser():
+
+class ParamsParser:
     def __init__(self, file):
-        self.maxSimulations = 0
-        self.simulations = [];
-
+        self.simulations = []
         with open(file) as fd:
-            lines = fd.readlines();
-            c = 0
-            for line in lines:
-                if c % 2 == 0:
-                    p = line.split(" ")
-                    numPaths = int(p[0])
-                    numRounds = int(p[1])
-                    numPackets = int(p[2])
-                else:
-                    p = line.split(" ")
-                    distribution = p[0]
-                    schedulerType = p[1]
-                    twoPaths = False
-                    args = []
-                    if p[len(p) - 1].strip() == "2paths":
-                        twoPaths = True
-                    if twoPaths:
-                        for i in range(2, len(p) - 1):
-                            args.append(float(p[i]))
-                    else:
-                        for i in range(2, len(p)):
-                            args.append(float(p[i]))
-                if c % 2 == 1:
-                    self.simulations.append(SimulationParams(numRounds, numPackets, numPaths, schedulerType, distribution, twoPaths, args))
-                c += 1
+            lines = [line.split() for line in fd if line.strip()]
+        if not lines or len(lines) % 2:
+            raise ValueError("Expected pairs of counts and distribution lines")
+        for counts, config in zip(lines[::2], lines[1::2]):
+            paths, rounds, packets = map(int, counts)
+            distribution, scheduler, *args = config
+            two_paths = args[-1:] == ["2paths"]
+            if two_paths:
+                args.pop()
+            self.simulations.append(SimulationParams(
+                rounds, packets, paths, scheduler, distribution, two_paths, tuple(map(float, args))))
+
     def getNumberOfSimulations(self):
         return len(self.simulations)
+
     def getSimulationParams(self, index):
         return self.simulations[index]

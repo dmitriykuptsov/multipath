@@ -1,13 +1,20 @@
-from delays import ExponentialDelay
-import numpy as np
-import matplotlib.pyplot as plt
+"""Optional interactive check of the exponential service time distribution."""
 
-output = []
-gen = ExponentialDelay([0.3, 0.3]);
 
-for i in range(0, 1000):
-    output.append(gen.generate())
+def main():
+    import matplotlib.pyplot as plt
+    import numpy as np
 
-plt.hist(x=output, bins = 30)
-plt.show()
-print(np.mean(output))
+    if __package__:
+        from .delays import ExponentialDelay
+    else:
+        from delays import ExponentialDelay
+
+    samples = ExponentialDelay([0.3, 0.3]).generate(size=1000)
+    plt.hist(samples, bins=30)
+    plt.show()
+    print(np.mean(samples))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,76 +1,58 @@
-from utils import SimulationParams
-from numpy.random import uniform
-import math
+"""Rate-proportional Bernoulli and quantized, fixed-batch weighted round robin."""
 
-class GenericScheduler():
-    def __init__(self, simulationParams = None):
-        pass
+import numpy as np
+
+
+class GenericScheduler:
+    def __init__(self, simulationParameters, *, paths=None, rng=np.random):
+        self.params = simulationParameters
+        self.paths = simulationParameters.getPaths() if paths is None else paths
+        self.rng = rng
+        self.rates = np.array([p.bandwidth() for p in self.paths], dtype=float)
+        if not self.rates.size or not np.all(np.isfinite(self.rates) & (self.rates > 0)):
+            raise ValueError("Scheduling requires positive rates and finite mean delays")
+        self.totalBandwidth = self.rates.sum()
+        self.probabilities = self.rates / self.totalBandwidth
+
     def getNextPath(self):
-        raise Exception("Not implemented")
+        return self.paths[self.route(1)[0]]
+
 
 class WeightedRoundRobinScheduler(GenericScheduler):
-    def __init__(self, simulationParameters = None):
-        self.params = simulationParameters
+    def __init__(self, simulationParameters, **kwargs):
+        super().__init__(simulationParameters, **kwargs)
+        # C = 1/min(p). Quantize each visit once, then repeat the same cycle.
+        # Avoid flooring e.g. 0.3 / 0.1 to 2 due to representation error.
+        ratios = self.rates / self.rates.min()
+        nearest = np.rint(ratios)
+        ratios = np.where(np.abs(ratios - nearest) <= 4 * np.spacing(ratios), nearest, ratios)
+        self.batches = np.floor(ratios).astype(np.int64)
+        self.cumulativeBatch = self.batches.cumsum()
+        self.batchSize = int(self.cumulativeBatch[-1])
         self.counter = 0
-        self.totalBandwidth = 0
-        self.batchSize = 0
-        self.paths = self.params.getPaths()
-        for path in self.paths:
-            self.totalBandwidth += path.bandwidth()
 
-        self.cumulativeBatch = []
-        i = 0
-        for path in self.paths:
-            if i == 0:
-                self.cumulativeBatch.append(int(self.totalBandwidth / path.bandwidth()))
-            else:
-                self.cumulativeBatch.append(self.cumulativeBatch[i - 1] + \
-                    math.ceil(self.totalBandwidth / path.bandwidth()))
-            self.batchSize += int(self.totalBandwidth / path.bandwidth())
-            i += 1
+    def route(self, count):
+        """Indices in self.paths for the next count packets, including partial cycles."""
+        offsets = (self.counter + np.arange(count)) % self.batchSize
+        self.counter = (self.counter + count) % self.batchSize
+        return np.searchsorted(self.cumulativeBatch, offsets, side="right")
 
-    def getNextPath(self):
-        self.counter = self.counter % self.batchSize;
-        nextPath = None
-        for index in range(0, len(self.cumulativeBatch)):
-            if self.counter < self.cumulativeBatch[index]:
-                nextPath = self.paths[index]
-                break;
-        self.counter += 1
-        return nextPath
 
 class BernoulliScheduler(GenericScheduler):
-    def __init__(self, simulationParameters = None):
-        self.params = simulationParameters
-        self.totalBandwidth = 0
-        self.paths = self.params.getPaths()
-        for path in self.paths:
-            self.totalBandwidth += path.bandwidth()
+    def __init__(self, simulationParameters, **kwargs):
+        super().__init__(simulationParameters, **kwargs)
+        self.cumulativeProbs = self.probabilities.cumsum()
+        self.cumulativeProbs[-1] = 1.0
 
-        self.cumulativeProbs = []
-        i = 0
-        for path in self.paths:
-            if i == 0:
-                self.cumulativeProbs.append(path.bandwidth() / self.totalBandwidth)
-            else:
-                self.cumulativeProbs.append(self.cumulativeProbs[i - 1] + \
-                    path.bandwidth() / self.totalBandwidth)
-            i += 1
+    def route(self, count):
+        return np.searchsorted(self.cumulativeProbs, self.rng.random(count), side="right")
 
-    def getNextPath(self):
-        nextPath = None
-        prob = uniform(0, 1)
-        for index in range(0, len(self.paths)):
-            if prob <= self.cumulativeProbs[index]:
-                nextPath = self.paths[index]
-                break;
-        return nextPath
 
-class SchedulerFactory():
+class SchedulerFactory:
     @staticmethod
-    def getInstance(params):
-        if params.getSchedulerType() == "wrr":
-            return WeightedRoundRobinScheduler(params)
-        if params.getSchedulerType() == "bn":
-            return BernoulliScheduler(params)
-        raise Exception("Unsupported scheduler type")
+    def getInstance(params, *, paths=None, rng=np.random):
+        types = {"wrr": WeightedRoundRobinScheduler, "bn": BernoulliScheduler}
+        name = params.getSchedulerType()
+        if name not in types:
+            raise ValueError(f"Unknown scheduler {name!r}")
+        return types[name](params, paths=paths, rng=rng)
