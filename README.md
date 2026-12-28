@@ -4,6 +4,8 @@ The simulator compares rate-proportional Bernoulli scheduling (BN) with fixed, q
 
 **[CAMADA paper](CAMADA/packet_reordering.pdf)** · **[Paper inputs](input/camada.json)** · **[Paper comparison and results](output/camada/README.md)** · [Figures 2–6](output/camada/comparison.pdf) · [Implementation](src/simulator.py)
 
+The **[reproduction report for Figures 1–6](report/camada/CAMADA_reproduction.pdf)** includes the network schematic, the 100- and 500-trial results, and paired confidence intervals for the slow/fast Pareto experiments. Run `python3 report/camada/generate.py` to rebuild the PDF from the archived CSVs. The individual plots for [Figure 5](output/camada/figure5.pdf) and [Figure 6](output/camada/figure6.pdf) each include both runs.
+
 ## Run the CAMADA experiments
 
 Use Python 3.10 or newer with NumPy for simulation, SciPy for paired intervals and Matplotlib for the comparison plots. From the repository root, the following commands regenerate the corrected results in `output/camada/`.

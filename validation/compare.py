@@ -20,7 +20,7 @@ def comparison():
     assert len(published) == 256
     with (DEST / "comparison.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(["rounds", "figure", "group", "x", "metric", "paper_bn", "paper_wrr",
+        writer.writerow(["rounds", "figure", "group", "metric", "x", "paper_bn", "paper_wrr",
                          "sim_bn", "sim_wrr", "reference_bn", "reference_wrr",
                          "paper_ranking_match", "reference_ranking_match", "paired_95pct"])
         for rounds, reference in [(100, "paper"), (500, "repeat")]:

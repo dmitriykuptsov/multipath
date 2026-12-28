@@ -1,4 +1,4 @@
-rounds,figure,group,x,metric,paper_bn,paper_wrr,sim_bn,sim_wrr,reference_bn,reference_wrr,paper_ranking_match,reference_ranking_match,paired_95pct
+rounds,figure,group,metric,x,paper_bn,paper_wrr,sim_bn,sim_wrr,reference_bn,reference_wrr,paper_ranking_match,reference_ranking_match,paired_95pct
 100,2,exp,distance,2,76.2422,55.5554,67.535445,46.46851899999999,76.493238,51.893988,True,True,WRR
 100,2,exp,distance,3,129.1216,98.9929,147.16606399999998,100.892539,135.681151,96.562272,True,True,WRR
 100,2,exp,distance,4,183.1398,131.2567,185.44278699999998,139.549644,190.531138,139.425375,True,True,WRR
